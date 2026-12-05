@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Round-2 physics checks (notebook 05), motivated by the round-1 analysis (docs/实验结果分析_Colab第一轮.md).
+Round-2 physics checks for the learned pupil and the openPAM reference (notebook 05).
 
   P0-a  'free apodisation' (risk R1).  The learned masks carry pixel checkerboards; with complex bilinear resampling
         of the 64 x 64 mask and normalisation by the ACTUAL pupil energy, pupil regions dimmed by the resampling cost

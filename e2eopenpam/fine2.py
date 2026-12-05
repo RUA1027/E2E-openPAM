@@ -3,7 +3,7 @@
 Round 4b (notebook 09): corrected E2E training in the lateral-resolution-sensitive setting, a replica of the paper's
 Fig. 4 (8-um carbon fibres across depth) and a noise sweep of the resolution targets.
 
-Why (docs/实验结果分析_第四轮_横向分辨率_nb08.md, section 5): the round-4 E2E masks (A_l1-fine-zern) failed because
+The round-4 E2E masks (A_l1-fine-zern) failed because
   (1) at K = 10 every NA-0.2 phase design reconstructs about equally well -- the only rewarded direction was a lower
       effective NA;
   (2) the training engine (bilinear resampling, 'nominal' norm, fov 1) turns phase slopes beyond ~1 wave per pupil
