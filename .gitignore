@@ -1,0 +1,25 @@
+# Python and local environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.venv/
+*.egg-info/
+.env
+.env.*
+.DS_Store
+Thumbs.db
+*.log
+
+# Generated runs and local model weights
+runs/
+outputs/
+saved_models/
+model_zoo/
+dist/
+build/
+*.pth
+*.pt
+
+/openPAM-main/

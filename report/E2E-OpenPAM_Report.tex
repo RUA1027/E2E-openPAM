@@ -1,0 +1,501 @@
+% E2E-OpenPAM project report -- compile with XeLaTeX (latexmk -xelatex E2E-OpenPAM_Report.tex)
+\documentclass[11pt,a4paper]{article}
+\usepackage[a4paper,left=2.3cm,right=2.3cm,top=2.5cm,bottom=2.4cm,headheight=14pt]{geometry}
+\usepackage{fontspec}
+\usepackage{unicode-math}
+\setmainfont{Times New Roman}
+\setmathfont{TeX Gyre Termes Math}
+\setmonofont{Consolas}[Scale=0.86]
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx,array,multirow}
+\usepackage[table]{xcolor}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\usepackage[hidelinks]{hyperref}
+
+\captionsetup{font=small,labelfont=bf,labelsep=period,justification=justified}
+\captionsetup[table]{position=top,skip=4pt}
+\captionsetup[figure]{skip=5pt}
+\titleformat{\section}{\Large\normalfont}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\large\normalfont}{\thesubsection}{0.7em}{}
+\titleformat{\subsubsection}{\normalsize\normalfont\itshape}{\thesubsubsection}{0.7em}{}
+\titlespacing*{\section}{0pt}{12pt}{6pt}
+\titlespacing*{\subsection}{0pt}{9pt}{4pt}
+\titlespacing*{\subsubsection}{0pt}{7pt}{3pt}
+\setlist{itemsep=2pt,topsep=3pt,leftmargin=1.6em}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[R]{\small\itshape E2E-OpenPAM Project Report \textbar\ Shuangyang Wu}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0pt}
+\newcommand{\code}[1]{\texttt{#1}}
+\usepackage{xspace}
+\newcommand{\dB}{\,dB\xspace}
+
+\begin{document}
+
+\begin{center}
+{\LARGE\bfseries E2E-OpenPAM: Joint Optical Design and\\[2pt] Reconstruction for Photoacoustic Microscopy}\par\vspace{5pt}
+{\large\itshape Designing the pupil phase mask through an unrolled reconstruction solver, in simulation:\\ four rounds of experiments, two numerical loopholes, and what survived}\par\vspace{8pt}
+\textbf{Shuangyang Wu}\quad Undergraduate thesis, College of Optical Science and Engineering, Zhejiang University\par
+Advisor: Prof. Xiao-Hua Feng \quad\textbar\quad Project period: June 2026 -- present\par
+{\small Project record, version 1.0, 24 October 2026 (covers the simulation rounds of 16--20 October 2026)}
+\end{center}
+\vspace{-4pt}
+\noindent\rule{\linewidth}{0.4pt}\par\vspace{-2pt}
+\noindent\textbf{Summary.} Optically encoded photoacoustic microscopy (openPAM) shapes the excitation beam with a pupil phase mask so that depth is encoded in the beam pattern, and then recovers a 3D volume by combining that encoding with ultrasonic time of flight. The mask was designed beforehand from a point-spread-function (PSF) criterion and the volume is reconstructed with an iterative plug-and-play FISTA solver. My thesis asks whether the mask can instead be designed \emph{end to end}: through the error of the final 3D reconstruction, back-propagated through a differentiable optical model and an unrolled solver whose pretrained denoiser stays frozen. The work is simulation only. I built the differentiable pipeline, checked it against the lab's original operator and solver, and ran four rounds of experiments on Colab GPUs. The first apparent gain, \textbf{+1.44\dB}, came from a numerical loophole and turned into \textbf{$-$0.79\dB} once the optics were modelled faithfully. Under physical constraints the learned mask beat the original openPAM mask by \textbf{+1.0--1.3\dB} at 100 iterations, but it converged to a classical cubic (wavefront-coding) phase and only tied it, while a plain low-NA beam scored higher still. A second failure on a finer grid exposed mismatches between training and evaluation. After those were fixed, the corrected design exceeded the best cubic phase by \textbf{+0.20--0.24\dB} and openPAM by \textbf{+0.84--0.90\dB} with the numerical aperture held at 0.2, and it kept 8\,µm fibres sharp to the deepest region of a reproduced paper figure. The final gain is small; most of what the project established concerns how such comparisons have to be set up to be believed.
+\par\vspace{-2pt}\noindent\rule{\linewidth}{0.4pt}
+
+\section{Introduction}
+
+\subsection{openPAM and the design question}
+Optical-resolution photoacoustic microscopy (OR-PAM) focuses a pulsed laser into tissue; absorbers heat up, expand and emit ultrasound, which a transducer records. The lateral resolution comes from the optical focus, the axial information from the arrival time of the sound. A tight focus gives fine lateral resolution only over a short depth of field. openPAM~\cite{feng2025openpam,openpamrepo} addresses this by placing a phase mask in the pupil that produces a fractional-vortex beam whose pattern changes with depth, and by reconstructing the volume with a solver that uses both the optical encoding and the time of flight (ToF). In the published design the mask was chosen from a PSF-level criterion (low correlation between the PSFs at different depths) and the solver is a plug-and-play FISTA with a pretrained denoiser.
+
+My advisor proposed the thesis topic in these terms: the mask was always designed in advance, the solver is iterative, both can be made differentiable, so how much does an end-to-end design gain? The topic is hard, and by agreement it is done in simulation only.
+
+\subsection{Research questions}
+\begin{enumerate}[label=\textbf{Q\arabic*.}]
+\item Can a mask optimised through the reconstruction loss beat the original openPAM mask?
+\item Does the learned mask still look like a ``decorrelated'' PSF? If not, is decorrelation the right criterion?
+\item Does any gain come from better sensing, or from co-adapting to a fixed number of solver iterations $K$?
+\item Do the mask and the solver parameters interact?
+\item Is the learned mask robust to noise, fabrication errors and mismatch in the acoustic response?
+\end{enumerate}
+A sixth question appeared during the work and became the most important one: \emph{when can a simulated gain be trusted?}
+
+\subsection{Scope}
+Everything in this report is simulation on synthetic phantoms. The ``openPAM mask'' is a design mask recovered from the PSF stack released with the lab's code, not the fabricated plate; the paper's supplementary material reports that the measured beam correlates only 0.41--0.65 with the design, so this study compares \emph{designs}, not instruments.
+
+\section{Background}
+
+\subsection{Imaging model}
+The pupil field is $P(\mathbf f) = A(\mathbf f)\,e^{i\theta(\mathbf f)}$ for $|\mathbf f|\le \mathrm{NA}/\lambda$, and the excitation field at depth $z$ is
+\begin{equation}
+U_z = \mathcal{F}^{-1}\!\left\{ P(\mathbf f)\, \exp\!\Bigl[i2\pi z\Bigl(\sqrt{(n/\lambda)^2 - |\mathbf f|^2} - n/\lambda\Bigr)\Bigr]\right\},\qquad g_z = |U_z|^2 .
+\label{eq:psf}
+\end{equation}
+The measurement is
+\begin{equation}
+\mathbf y = \mathbf A_\theta \mathbf x + \mathbf n,\qquad \mathbf A_\theta = \mathbf H_t \circ \mathbf G_\theta ,
+\label{eq:forward}
+\end{equation}
+where $\mathbf G_\theta$ convolves each depth slice laterally with $g_z$ and $\mathbf H_t$ convolves along $z$ with the transducer impulse response $h(t)$. Calibration against the released stacks fixed $\lambda = 0.532$\,µm, NA $= 0.2$, lateral voxel 2\,µm and axial sample 3\,µm (1.5\,µm/ns $\times$ 2\,ns).
+
+\subsection{Reconstruction: unrolled (PnP-)FISTA}
+FISTA~\cite{beck2009} alternates a gradient step on the data term with a proximal step:
+\begin{equation}
+\mathbf g^k = \mathbf A^\top(\mathbf A\mathbf z^k - \mathbf y),\quad
+\mathbf x^{k+1} = \mathrm{prox}\bigl(\mathbf z^k - \eta_k \mathbf g^k;\ \lambda\eta_k\bigr),\quad
+\mathbf z^{k+1} = \mathbf x^{k+1} + \beta_k(\mathbf x^{k+1}-\mathbf x^k).
+\label{eq:fista}
+\end{equation}
+The proximal step is soft thresholding (FISTA-$\ell_1$) or, in the plug-and-play variant~\cite{zhang2022dpir}, a pretrained denoiser (DRUNet or FFDNet) with noise level $\sigma=\lambda\eta_k$. Unrolling $K$ iterations turns the solver into a differentiable network~\cite{monga2021}, so the reconstruction error can be back-propagated to $\theta$, and optionally to $\lambda$, $\eta_k$ and $\beta_k$.
+
+\subsection{Two classical alternatives to depth encoding}
+Extended depth of field (EDOF) is an old problem with known optical answers. A cubic phase $\theta\propto\alpha(x^3+y^3)$ makes the PSF nearly invariant over a long range (wavefront coding~\cite{dowski1995}); an axicon makes a Bessel beam; and simply under-filling the objective lowers the effective NA, which lengthens the focus at the cost of lateral resolution. End-to-end design of optics and reconstruction has been demonstrated in photography~\cite{sitzmann2018} and in computational microscopy~\cite{kellman2019}; any claim that an end-to-end mask is better must still be checked against these classical designs.
+
+\subsection{Where the axial information comes from}
+For a point absorber of amplitude $a$ in white Gaussian noise, the axial Fisher information separates exactly into a ToF term and an optical-encoding term:
+\begin{equation}
+J_{zz} = \frac{a^2}{\sigma^2}\Bigl(\lVert\partial_z h\rVert^2\,\lVert g\rVert^2 + \lVert h\rVert^2\,\lVert\partial_z g\rVert^2\Bigr).
+\label{eq:fisher}
+\end{equation}
+The first term rewards a compact, bright PSF; the second rewards a PSF that changes quickly with depth. Which one dominates turned out to decide most of the results (Section~\ref{sec:dof}).
+
+\section{Research trajectory}
+\label{sec:trajectory}
+Table~\ref{tab:rounds} summarises the rounds. Each round was planned from the written analysis of the previous one. The conclusions changed along the way: the first round looked like a success and was wrong, and the final result is smaller but holds up under the checks described below.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Rounds of the study (October 2026). Notebook numbers refer to \code{E2E\_openPAM/notebooks/}.}
+\label{tab:rounds}
+\begin{tabularx}{\linewidth}{@{}p{1.65cm}p{3.05cm}X X@{}}
+\toprule
+Round & Question & Main finding & Consequence \\
+\midrule
+R0, local CPU (nb00--01) & Is the simulator faithful to the lab's code and data? & Model PSF matches the released stack (cosine 0.9999); mask recovered from the stack (0.99995); eight findings from auditing the original code. & Calibrated model and operator verified against the original; a list of questions for the advisor. \\
+R1, T4/L4 (nb02--04) & Does E2E beat openPAM? & +1.44\dB at K=100, robust across solvers. But the learned pupil had a fine checkerboard, and a low-NA baseline was missing. & Four risks written down before any conclusion: R1 loophole, R2 missing EDOF baseline, R3 axial pairs, R4 $h(t)$ mismatch. \\
+R2, L4 (nb05) & Is the R1 gain physical? & No: $-0.79$\dB in a faithful engine. Constrained E2E gives +1.14\dB and rediscovers the cubic phase; a low-NA beam is +2.96\dB. & All R1 E2E numbers withdrawn. Depth of field, not decorrelation, is the bottleneck in this setting. \\
+R3, L4 (nb06--07) & Milestones M3--M6 under physical constraints & Phase gain +0.4--0.7\dB (K10), +1.0--1.3\dB (K100); learned solver +2.05\dB but brittle beyond its K; $h(t)$ mismatch erases all advantages. & The 2\,µm grid cannot measure lateral resolution; NA must be a hard constraint. \\
+R4, L4 (nb08) & With a 1\,µm grid and NA 0.2 fixed, which design is best? & Cubic phase is best (+0.64\dB vs openPAM). Re-trained E2E failed ($-1.26$\dB). & Failure traced to training$\ne$evaluation: K, loss, checkpoint rule and optics engine. \\
+R4b, L4 (nb09) & Does a corrected E2E work? & +0.20--0.24\dB over the cubic phase, +0.84--0.90\dB over openPAM; paper Fig.~4 reproduced. & Thesis results fixed; next step is writing. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{R0: auditing the original code and calibrating the model}
+Before optimising anything I wanted a simulator that agrees with the lab's code. Auditing the openPAM repository gave eight findings that changed the design of the study. Three mattered most. The released stack named \code{dh\_psf\_stack} is the openPAM fractional-vortex PSF, so the original mask can be recovered from it. The stacks are already linear intensity, yet the simulation script squares them again (\code{nonlinear\_pow=2}), which corresponds to two-photon excitation; I kept single-photon physics as the default and the squared version as an ablation. And the original PnP-FISTA runs under \code{torch.no\_grad} with in-place updates, so gradients cannot pass through it and a differentiable version had to be written and checked against it.
+
+Fitting a clear-pupil model to the released Gaussian stack fixed the sampling (Figure~\ref{fig:calib}; cosine similarity 0.9999 near focus). Phase retrieval from the vortex stack, started from four different initial masks, converged to the same answer (pairwise coherence 0.986--0.991, PSF similarity 0.99995 over $\pm60$ slices). The recovered mask is a two-zone spiral: an outer ring with topological charge 3 and an inner disc close to charge 1, a construction of the kind used for rotating PSFs~\cite{prasad2013}.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.86\linewidth]{figures/r0_psf_calibration.png}
+\caption{R0 calibration. Rows 1--2: released Gaussian PSF stack and the differentiable model; rows 3--4: released openPAM (vortex) stack and the model with the recovered mask, from $-240$ to $+240$\,µm (square-root display). Notebook 01 output.}
+\label{fig:calib}
+\end{figure}
+
+A decoder-independent analysis with Eq.~\eqref{eq:fisher} came next. The original mask improves lateral localisation (CRLB 0.51\,µm against 1.01\,µm for a clear pupil) and axial localisation far from focus, but it is not CRLB-optimal in the sense of Shechtman et al.~\cite{shechtman2014}: 150 gradient steps on the CRLB alone lowered the mean axial bound by about 30\,\%. Before the first GPU run the code also went through an adversarial review in five areas, with each finding re-checked independently. It caught, among others, that interpolating the unwrapped phase smears the $2\pi$ cuts of a vortex (changing the PSF by about 18\,\%), and that fp16 gradients underflowed on the T4 GPU. Both were fixed and locked with unit tests.
+
+\subsection{R1: a first result that looked too good}
+The first round trained the mask through a 10-step FISTA-$\ell_1$ solver and evaluated it with every solver, each with its own tuned $\lambda$. The learned mask beat openPAM by +1.44\dB [1.21, 1.67] at K=100, by +0.90\dB with an FFDNet solver it had never seen, and by +1.61\dB with the original DRUNet back end. All initialisations converged to the same performance. The numbers were consistent, and that was the reason to distrust them. Two things looked wrong. The outer part of every learned pupil was a pixel-scale checkerboard. And because the 2\,µm voxels under-sample an NA 0.2 focus (FWHM 1.37\,µm), a simple low-NA beam might win without any encoding. The round-1 analysis therefore listed four risks and recommended a physics check before writing anything.
+
+\subsection{R2: the free-apodisation loophole}
+\label{sec:loophole}
+The mask lives on a $64\times64$ pupil grid and is resampled to the FFT grid by bilinear interpolation of the complex field $e^{i\theta}$. Where neighbouring pixels differ by about $\pm\pi/2$, the interpolated field partly cancels and the pupil goes dark. The PSF was then normalised by the energy that actually passed. Together these two steps gave the optimiser a free amplitude apodiser: it could dim the outer pupil, which lowers the effective NA and lengthens the focus, without paying for the lost light. A real phase plate cannot absorb light this way; the light goes into diffraction orders. Round 2 evaluated every design under three PSF engines: the training engine, a ``lossy'' one that counts dimmed light as lost, and a ``pixel'' engine with flat-top pixels and twice the pupil sampling, which is lossless and puts diffraction ghosts where a real plate would.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/r2_loophole_three_engines.png}
+\caption{R2: the same masks under three PSF engines, depth slices from $-108$ to $+108$\,µm and an $x$--$z$ section. openPAM (rows 1, 3, 5) looks the same in all engines. The round-1 E2E mask (rows 2, 4, 6) shows a compact spot in the training engine, but in the physical \code{pixel} engine (bottom row) a $3\times3$ array of ghosts about 42\,µm apart appears. Notebook 05 output.}
+\label{fig:loophole}
+\end{figure}
+
+\begin{table}[!ht]
+\centering\small
+\caption{R2 optical diagnosis and reconstruction quality (D40, \code{mixed} test set, FISTA-$\ell_1$ K=100, PSNR in dB). $T$ is the pupil transmission after resampling in the training engine.}
+\label{tab:loophole}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Design & $T$ & Energy $>20$\,µm away & PSNR (train) & PSNR (pixel) \\
+\midrule
+openPAM & 0.952 & 0.117 & 33.31 & 33.16 \\
+CRLB-optimised & 0.698 & 0.408 & 34.28 & 33.14 \\
+Round-1 E2E (seed 0) & 0.480 & 0.61 & 34.76 & 32.42 \\
+E2E-\code{zern} (constrained) & 0.99 & 0.17--0.19 & -- & 34.29--34.33 \\
+Low-NA beam \code{gbeam0.35} & 1.000 & 0.000 & -- & 36.12 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Figure~\ref{fig:loophole} and Table~\ref{tab:loophole} show the result: the round-1 mask kept only 48\,\% of the pupil energy, and in the physical engine it was 0.79\dB [$-0.98$, $-0.61$] \emph{worse} than openPAM. The CRLB-optimised mask had used the same loophole. Every E2E and CRLB gain from round 1 was withdrawn.
+
+Two constrained retrainings followed: a smooth Zernike surface (\code{zern}, orders 4--36) and a pixel mask trained directly in the pixel engine (\code{pixphys}). Both beat openPAM by +1.14\dB [0.95, 1.33] at K=100, with seed spread under 0.1\dB and the same result in all three engines. The \code{zern} mask has the diagonal saddle shape of $x^3+y^3$ and an L-shaped PSF that drifts along a curved path, practically identical to the classical cubic phase \code{cubic2} (34.30 against 34.31\dB). With only the phase free and the pupil filled at NA 0.2, the optimiser had rediscovered wavefront coding (Figure~\ref{fig:phases2}).
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/r2_phases.png}
+\caption{R2 masks (wrapped phase). From left: clear pupil, openPAM, CRLB-optimised (note the pixel structure), two under-filled pupils, cubic phase, axicon, round-1 E2E (outer checkerboard), and the constrained E2E masks \code{zern}, \code{pixphys} and \code{pixnom}.}
+\label{fig:phases2}
+\end{figure}
+
+The missing baseline turned out to matter even more. An under-filled Gaussian beam (\code{gbeam0.35}, effective NA about 0.07, no phase coding) reached 36.12\dB, +2.96\dB above openPAM and +1.82\dB above the best E2E mask. PSNR rose steadily as the NA was lowered from 0.2 to 0.075. Section~\ref{sec:dof} explains why. Here the main point is the consequence: on a 2\,µm grid with 5--10\,µm vessels, PSNR barely rewards lateral resolution below 3--5\,µm, which is exactly what NA 0.2 is chosen for. The setting could not test openPAM's main claim. I wrote this down as the first question for my advisor.
+
+\subsection{R3: completing the milestones under physical constraints}
+Round 3 redid everything that round 1 had reported, now in the pixel engine. The phase-only gain held up everywhere it was tested (Table~\ref{tab:m3}): across four phantom types, three solvers, three model families and noise from 0.5 to 4 times nominal, all 36 seed-level confidence intervals were above zero. Learning $\lambda$ through the unrolled solver gave a stable value but a \emph{worse} PSNR ($-0.34$\dB); the cause was that the training loss was L1 while the metric is PSNR, which prefers a smaller $\lambda$. With an MSE loss the learned $\lambda$ matched the grid optimum (+0.04\dB). Learning the step sizes $\eta_k$ and momenta $\beta_k$ gave the largest single gain of the project, +2.05\dB over phase-only at K=10, but the learned parameters sat on the stability limit ($\eta_k L\approx2$, $\beta_k>0.99$) and performance dropped once K exceeded 20 (Figure~\ref{fig:schedules}). Section~\ref{sec:results} gives the numbers.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.92\linewidth]{figures/r3_learned_schedules.png}
+\caption{R3 learned solver parameters per iteration for the progressive stages S3--S5 and the solver-only run. Track A (FISTA-$\ell_1$) pushes $\eta_k L$ to the bound 2 and $\beta_k$ towards 1; track B (PnP with frozen FFDNet) learns a decaying step size, which is easier to interpret. Notebook 06 output.}
+\label{fig:schedules}
+\end{figure}
+
+\subsection{R4: a setting that can see lateral resolution, and a second failure}
+To test openPAM's real claim, round 4 moved to a 1\,µm grid ($128\times128$ lateral, 256 depth samples, objects within $\pm240$\,µm), fixed NA at 0.2, and used 2--4\,µm capillaries, 1\,µm beads and two-point targets. The results were clear for the hand-designed masks: a cubic phase with $\alpha=5$ was the only NA 0.2 design that resolved $\le4$\,µm pairs in all three depth bands, and it beat openPAM by +0.64\dB [0.41, 0.89].
+
+The re-trained E2E mask failed, at $-1.26$\dB against openPAM. Its validation curves (Figure~\ref{fig:fail}) show why the failure was in the method and not in the idea. Validation PSNR peaked at step 100 and then fell for 1400 steps, while the validation L1 loss kept decreasing; the checkpoint rule used the loss and so saved the worst state. Three mismatches stacked up. Training used K=10, where all NA 0.2 designs are within 0.2\dB and the only clear gradient points towards lowering the NA. Training used L1, evaluation used PSNR. And the training engine again let very steep phases (4.8--6.2 waves per pupil sample) act as an absorbing aperture, with a transmission of 0.47 and a PSF that matched the physical engine with a cosine similarity of only 0.89--0.91.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/r4_fine_failure_curves.png}
+\caption{R4 failure, three seeds. Left: validation L1 loss, the checkpoint criterion, decreases monotonically. Middle and right: validation PSNR at the training K and at K=100 peaks at step 100 and then falls. Squares mark the saved checkpoint (step 1500). Notebook 09 output.}
+\label{fig:fail}
+\end{figure}
+
+\subsection{R4b: the corrected E2E}
+The fix followed the diagnosis point by point. Train in the physical pixel engine, so the loophole is absent by construction. Unroll K=50 and back-propagate through the last 10 steps, so the training sees what K=100 sees. Use MSE and select checkpoints by validation MSE, so loss and metric agree. Start from the cubic phase, from openPAM and from a flat pupil. All four runs converged smoothly (Figure~\ref{fig:v2}). Section~\ref{sec:fine} reports the result.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/r4_e2ev2_curves.png}
+\caption{R4b corrected training (E2E-v2), validated at K=100: four runs from cubic (two seeds), flat and openPAM starts. Loss and PSNR now agree and the curves rise monotonically. Notebook 09 output.}
+\label{fig:v2}
+\end{figure}
+
+\section{Methods}
+\label{sec:method}
+
+\subsection{Differentiable optics}
+\begin{itemize}
+\item \textbf{Mask parameterisation.} $\theta = \theta_0 + \sum_j c_j Z_j + \delta$: a fixed start mask, a Zernike series and an optional pixel residual on a $64\times64$ normalised pupil grid that does not depend on the volume size. The residual form keeps the vortex singularity of the openPAM mask, which smooth Zernike modes cannot represent. The phase is not wrapped during training.
+\item \textbf{PSF engine.} The field is computed on a three-times oversampled grid and the intensity is integrated over each voxel; point sampling a 1.37\,µm focus on 2\,µm voxels would make the PSF jump with sub-pixel shifts. Each depth slice is normalised to unit energy, which by Parseval also stops the optimiser from gaining by scattering light out of the window.
+\item \textbf{Resampling.} The complex field $e^{i\theta}$, not $\theta$, is resampled, so the PSF is exactly invariant to adding $2\pi$ (tested). After round 2 the \code{pixel} engine (flat-top pixels, $2\times$ pupil field of view) was used for all evaluation and, from R4b on, for training.
+\end{itemize}
+
+\subsection{Forward and adjoint operators}
+$\mathbf A_\theta$ is implemented with FFTs and periodic boundaries, using the same shift convention as the original \code{openPAM\_Forward\_FFT}. Because lateral convolution is diagonal in the 2D DFT, $\mathbf A$ is unitarily equivalent to a block-diagonal matrix with one $N_z\times N_z$ block $\mathbf C_h\,\mathrm{diag}(G_z(\mathbf k))$ per lateral frequency. This gives all singular values exactly, and since each slice has unit energy the Lipschitz constant $L=\max|\hat H|^2$ does not depend on the mask, so a fixed step $1/L$ is stable for every $\theta$.
+
+\subsection{Unrolled solver}
+The parameters of Eq.~\eqref{eq:fista} are constrained so that any learned value is safe. With $s(\cdot)$ the logistic function, $\eta_k = (2/L)\,s(a_k)$, which keeps the gradient step non-expansive, and $\beta_k = s(b_k)$, initialised to the classical FISTA sequence; $\lambda$ passes through a softplus. The denoiser is frozen in a specific sense: its weights do not train and it runs in evaluation mode, but no \code{no\_grad} context is used, so gradients flow through its input and its noise-level map. Without this, the mask would receive no gradient through the denoiser at all. Memory stays independent of K through per-iteration gradient checkpointing; truncated back-propagation through the last $M$ steps~\cite{shaban2019} is optional.
+
+\subsection{Phantoms, noise and training}
+Training volumes are generated on the fly with increasing seeds; validation and test seeds are disjoint ranges, so splits are by object instance. The coarse setting uses vessel trees (5--10\,µm), 2--6\,µm beads, fibres and mixtures within $\pm120$\,µm (\code{D40}) or $\pm240$\,µm (\code{D80}) on a $64\times64\times160$ grid; the fine setting uses 2--4\,µm capillaries, 1\,µm beads and two-point targets on a $128\times128\times256$ grid. Noise is absolute Gaussian, shared by all designs and calibrated once from a Gaussian beam on a reference phantom, because transducer noise does not depend on the illumination pattern. Training uses Adam (phase learning rate 0.02 with warm-up and cosine decay; 0.005 for the warm-started R4b runs).
+
+\subsection{Evaluation protocol}
+\begin{enumerate}
+\item Every design gets its own $\lambda$, tuned on validation data for each solver and K, so baselines are not handicapped by a $\lambda$ chosen for the learned mask.
+\item Learned designs are run with several seeds and compared on the same test volumes and noise realisations; 95\,\% intervals come from a two-level bootstrap (seeds, then volumes).
+\item K generalisation (K = 5 to 200) and cross-solver tests separate better sensing from co-adaptation to a fixed K.
+\item Robustness: focal shift, phase errors (0.2/0.5\,rad, ten realisations), 4/8/16-level quantisation, axial scale $\pm3$\,\%, $h(t)$ stretch $\pm5$\,\% and shift by one sample. Measurements come from the perturbed system; reconstruction uses the nominal model.
+\item Inverse crime~\cite{shimron2022}: measurements are also generated on a $2\times$ finer grid and reconstructed with the coarse model.
+\item Resolution: axial and lateral two-point targets, bead FWHM against depth, and a reproduction of the 8\,µm carbon-fibre experiment in Fig.~4 of the openPAM paper.
+\end{enumerate}
+
+\subsection{Verification of the code}
+The test suite checks the adjoint ($<10^{-5}$ relative error in float32), finite-difference phase gradients through PSF, measurement, four FISTA steps and loss ($<10^{-4}$ in float64), the $\eta$/$\beta$ gradients, checkpointing, the frozen-denoiser gradient path, the phase-independent Lipschitz constant, $2\pi$ invariance, and numerical equivalence with the original \code{openPAM\_Operators.py} and \code{Solver\_PnP\_FISTA} (patched to run on CPU with the same network instance). On Colab GPUs with real weights, the reconstructions from the original and the differentiable solvers differed by $8.6\times10^{-4}$ (DRUNet) and $6.6\times10^{-3}$ (FFDNet) in relative $L_2$, which comes from TF32 convolutions and kernel selection. That corresponds to agreement at about 44\dB, far below the effects discussed here.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{Coarse grid: phase-only E2E against openPAM (R2--R3)}
+\begin{table}[!ht]
+\centering\small
+\caption{Seed-level paired PSNR differences against openPAM, pixel engine, D40, each design with its own tuned $\lambda$ (three \code{zern} seeds). All 36 intervals in R3 have lower bounds above zero.}
+\label{tab:m3}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Solver & beads & dense vessels & mixed & vessels \\
+\midrule
+FISTA-$\ell_1$, K=10 & +0.39 & +0.68 & +0.69 & +0.66 \\
+FFDNet PnP, K=10 & +0.64 & +0.66 & +0.66 & +0.63 \\
+FISTA-$\ell_1$, K=100 & +1.07 & +1.17 & +1.07 & +1.23 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+With the original openPAM back end (frozen DRUNet, K=60, $\lambda=5\times10^{-3}$), the E2E mask reached 30.73\dB and openPAM 29.54\dB. Re-tuning $\lambda$ for each K, the gain was positive at every K (+0.37 at K=5, +1.48 at K=50, +0.65 at K=200), so it comes from better sensing rather than co-adaptation (Q3). At K=100 the gain shrank with noise (+1.29\dB at half the nominal noise, +0.42\dB at four times) but stayed positive.
+
+\subsection{Classical baselines and the depth-of-field bottleneck}
+\label{sec:dof}
+\begin{table}[!ht]
+\centering\small
+\caption{Classical EDOF designs, pixel engine, D40, \code{mixed}, FISTA-$\ell_1$ K=100 (openPAM 33.16\dB, clear pupil 33.28\dB, best E2E $\approx$34.3\dB).}
+\label{tab:edof}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Under-filled top-hat, NA & 0.05 & 0.075 & 0.1 & 0.125 & 0.15 \\
+PSNR (dB) & 35.86 & 35.81 & 35.38 & 34.92 & 34.34 \\
+\midrule
+Cubic phase, $\alpha$ (waves) & 1 & 2 & 3.5 & 5 & 7 \\
+PSNR (dB) & 33.90 & \textbf{34.31} & 33.66 & 32.81 & 31.92 \\
+\midrule
+Gaussian beam, $1/e^2$ radius $w$ & 0.35 & 0.5 & 0.7 & & \\
+PSNR (dB) & \textbf{36.12} & 35.47 & 34.21 & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Equation~\eqref{eq:fisher} explains Table~\ref{tab:edof}. Even for masks designed to encode depth, the optical term was only 0.2--0.3 of the ToF term, so most axial information comes from the arrival time of the sound. A beam that stays compact over the whole $\pm120$\,µm range maximises the ToF term at every depth. The Gaussian beam \code{gbeam0.35} had the best axial CRLB of all designs (0.76\,µm), although its PSFs at different depths are almost identical (correlation 0.88). In this setting the decorrelation criterion behind the original mask points the wrong way: the best design had nearly identical PSFs at all depths. This answers Q2.
+
+\subsection{Learned solver parameters (M5)}
+\begin{table}[!ht]
+\centering\small
+\caption{Unrolled-solver ablation, \code{mixed}, K=10, pixel engine, track A (FISTA-$\ell_1$, three seeds). Differences in dB with 95\,\% intervals.}
+\label{tab:m5}
+\begin{tabularx}{\linewidth}{@{}Xr@{}}
+\toprule
+Comparison & PSNR difference \\
+\midrule
+Learn step sizes $\eta_k$ (S4a) vs phase-only & +0.51 [0.40, 0.63] \\
+Learn $\eta_k$ and momenta $\beta_k$ (S4b) vs phase-only & +1.95 [1.80, 2.11] \\
+Joint fine-tuning (S5) vs phase-only & +2.05 [1.90, 2.21] \\
+S5 vs openPAM with tuned FISTA (total) & +2.74 [2.55, 2.93] \\
+Solver alone: openPAM + learned solver vs openPAM + tuned FISTA & +1.05 [0.91, 1.20] \\
+Interaction: mask $\times$ learned solver (difference in differences) & +0.58 [0.49, 0.67] \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Most of the solver gain comes from the momenta (Table~\ref{tab:m5}). The positive interaction means a better-conditioned operator tolerates more aggressive acceleration: the E2E mask has 11.8\,\% of singular values above 1\,\% of the maximum, openPAM 10.0\,\%. The joint stage did not change the mask (phase drift 1.80 to 1.79\,rad), so in this problem mask and solver can be trained separately and combined (Q4). The learned K=10 solver reached 30.0\dB, about what FISTA reaches after 25 iterations, a 2.5-fold speed-up, but it degraded beyond K=20 and the PnP version collapsed at K=30. Paired with the same kind of learned solver, the low-NA beam still led the E2E mask by +1.33\dB [1.22, 1.44].
+
+\subsection{Robustness and inverse crime}
+\begin{table}[!ht]
+\centering\small
+\caption{Change in PSNR drop relative to openPAM under perturbations (positive = more robust than openPAM), FISTA-$\ell_1$ K=100.}
+\label{tab:robust}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Perturbation & E2E phase (\code{zern}) & Low-NA beam & Clear pupil \\
+\midrule
+Focal shift +2 / $-4$ slices & +0.28 / +0.59 & +0.73 / +2.09 & $-0.46$ / $-0.63$ \\
+Phase error 0.2 / 0.5\,rad & +0.04 / +0.13 & $-0.60$ / $-1.66$ & $-0.14$ / $-0.49$ \\
+4-level quantisation & $-0.31$ & +0.95 & +0.95 \\
+$h(t)$ shifted by one sample & $-1.49$ & $-3.59$ & $-0.37$ \\
+$h(t)$ stretched by $-5$\,\% & $-0.80$ & $-2.12$ & $-0.23$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The more a design relies on ToF, the more it suffers when the acoustic response is wrong. With $h(t)$ shifted by one sample all designs fell to 26.2--26.9\dB and every advantage disappeared (Table~\ref{tab:robust}). Generating measurements on a $2\times$ finer grid reduced the E2E advantage from +0.91 to +0.49\dB; all ``better'' designs lost about 40\,\% of their margin in this test, so part of the coarse-grid gain is a sub-voxel effect, but the rest is real.
+
+\subsection{Fine grid with NA fixed at 0.2 (R4--R4b)}
+\label{sec:fine}
+\begin{table}[!ht]
+\centering\small
+\caption{Fine-grid results, pixel engine, FISTA-$\ell_1$ K=100: PSNR on 12 capillary and 12 \code{fine\_mixed} volumes; two-point resolution limit for bright 1\,µm bead pairs (noise $\times0.1$) in the depth bands 0--80 / 80--160 / 160--240\,µm.}
+\label{tab:fine}
+\begin{tabularx}{\linewidth}{@{}Xccc@{}}
+\toprule
+Design & capillaries (dB) & \code{fine\_mixed} (dB) & two-point limit (µm) \\
+\midrule
+OR-PAM (clear pupil) & 34.85 & 35.43 & 5 / -- / -- \\
+openPAM & 35.18 & 35.86 & 3 / 6 / -- \\
+Cubic phase \code{cubic5} & 35.82 & 36.52 & 2 / 3 / 4 \\
+E2E trained on coarse grid & 35.31 & 36.08 & 2 / 8 / -- \\
+E2E-fine (R4, failed; 3 seeds) & 33.9 & 34.5 & 8 / 8 / 6 \\
+\textbf{E2E-v2, cubic start (2 seeds)} & \textbf{35.99 / 36.05} & \textbf{36.73 / 36.79} & 3 / 3 / 6 \\
+E2E-v2, flat start (1 seed) & 36.01 & 36.76 & -- \\
+E2E-v2, openPAM start (1 seed) & 35.63 & 36.33 & -- \\
+Low-NA top-hat, NA 0.05 (reference) & 37.60 & 38.32 & 5 / 6 / 6 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The corrected E2E-v2 exceeded the cubic phase by +0.20\dB [0.14, 0.27] on capillaries and +0.24\dB [0.19, 0.30] on \code{fine\_mixed}, with both seeds positive, and openPAM by +0.84 and +0.90\dB (Table~\ref{tab:fine}). The flat start, which does not inherit anything from the cubic phase, reached the same level (+0.19/+0.24\dB, one seed) with a different, symmetric multi-lobe mask, so there is more than one good solution (Figure~\ref{fig:phasesfinal}). Both keep a narrow PSF core over the whole depth range, as the cubic phase does (Figure~\ref{fig:psfxz}). Starting from openPAM gained +0.46\dB over openPAM but stayed 0.18\dB below the cubic phase; the vortex singularity of the start mask cannot be removed by the Zernike residual and traps the search. By depth band, E2E-v2 gained over the cubic phase near focus and in the middle band and gave back 0.09--0.12\dB in the deepest band (Figure~\ref{fig:depth}).
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/r4_phases_final.png}
+\caption{Fine-grid masks. From left: OR-PAM beam and clear pupil, openPAM, cubic phase, axicon, the coarse-grid E2E mask, E2E-v2 from the cubic start (two seeds), from a flat start and from openPAM, and the two low-NA references.}
+\label{fig:phasesfinal}
+\end{figure}
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/r4_psf_xz.png}
+\caption{$x$--$z$ sections of the PSFs for the designs of Figure~\ref{fig:phasesfinal} (maximum projection along $y$, log scale, each depth normalised). The clear pupil focuses tightly and diverges; cubic and E2E-v2 masks keep a narrow core over the whole range. Notebook 09 output.}
+\label{fig:psfxz}
+\end{figure}
+
+\begin{figure}[!ht]
+\centering
+\begin{subfigure}{0.62\linewidth}\centering\includegraphics[width=\linewidth]{figures/r4_psnr_by_depth.png}\caption{PSNR per depth band (capillaries)}\label{fig:depth}\end{subfigure}\\[4pt]
+\begin{subfigure}{\linewidth}\centering\includegraphics[width=\linewidth]{figures/r4_fig4_replica.png}\caption{Fibre width per region (lateral, top; axial, bottom)}\label{fig:fig4}\end{subfigure}
+\caption{(a) PSNR in three depth bands. (b) Reproduction of the openPAM paper's Fig.~4: reconstructed width of 8\,µm fibres in regions I--IV (0--300\,µm from focus) at three noise levels; stars mark the paper's values for openPAM (blue) and OR-PAM (black). Notebook 09 outputs.}
+\end{figure}
+
+The reproduction of the paper's fibre experiment (Figure~\ref{fig:fig4} and Table~\ref{tab:fig4}) agrees closely for openPAM. OR-PAM degrades more slowly in the model than in the paper, as expected for an ideal pupil without beam-quality loss or aberrations. Among NA 0.2 designs, E2E-v2 kept the fibres narrowest in all four regions.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Reconstructed lateral width (µm) of 8\,µm fibres in regions I--IV, nominal noise; paper values from Fig.~4 of the openPAM paper.}
+\label{tab:fig4}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+ & I & II & III & IV \\
+\midrule
+openPAM, this model / paper & 6.8 / 7.5 & 6.9 / 7.6 & 8.6 / 10.3 & 11.5 / 10.7 \\
+OR-PAM, this model / paper & 6.8 / 7.5 & 8.5 / 14.1 & 14.0 / 34.6 & 19.4 / 39.0 \\
+Cubic phase \code{cubic5} & 6.9 & 6.9 & 6.7 & 10.9 \\
+E2E-v2 (cubic start, 2 seeds) & 6.7--6.9 & 6.7--6.8 & 6.7--6.8 & 9.0--9.4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+On the finest targets the picture is mixed. E2E-v2 resolved bright 1\,µm pairs down to 3/3/6\,µm in the three depth bands, slightly worse than the cubic phase (2/3/4\,µm). The mask was trained with MSE on vessel-like phantoms, so it optimised for those and gave up a little resolution on the smallest pairs. At nominal noise none of the EDOF designs could measure the width of a 1\,µm bead at all, because spreading the light along depth lowers the signal of a weak point target. Figure~\ref{fig:recon} shows reconstructions of one capillary volume.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/r4_recon_examples.png}
+\caption{One capillary test volume, FISTA-$\ell_1$ K=100 with $\lambda$ tuned per design. Top: $x$--$z$ maximum projections; bottom: $x$--$y$ projections of the deep band (160--240\,µm from focus). From left: ground truth, OR-PAM beam, clear pupil, openPAM, cubic, axicon, coarse E2E, E2E-v2 (four runs), and two low-NA references.}
+\label{fig:recon}
+\end{figure}
+
+\section{Analysis and discussion}
+
+\subsection{The optimiser finds every gap between the model and the physics}
+Twice the optimiser found a way to improve the training objective that does not exist in reality: dimming the pupil through interpolation in round 1, and steep phase ramps that mimic an aperture in round 4. In both cases the training model had a degree of freedom that the physical system lacks, and gradient descent found it within a few hundred steps. The general lesson is to train in the same model used for evaluation, and to check the optics of every learned design (transmission, energy outside the main lobe, phase slope, agreement between engines) before reading its PSNR. I now treat a large, robust-looking gain from an end-to-end optimiser as a reason to look for a loophole first.
+
+\subsection{Training must match evaluation in every detail}
+The round-4 failure combined three separate mismatches: the number of iterations (K=10 in training, K=100 at test), the loss (L1 in training, PSNR at test), and the checkpoint rule (validation loss rather than validation PSNR). Each one alone would have cost a little. Together they selected the worst state of the run. The M4 result in round 3 had already shown the L1/PSNR conflict in a milder form. After round 4 I check this list explicitly for any learned component.
+
+\subsection{PSNR is not a resolution metric, and NA must be constrained}
+On the coarse grid the best design was a low-NA beam, and on the fine grid the NA 0.05 reference still had the highest PSNR (37.60\dB) while it resolved nothing below 5\,µm. Volume-averaged PSNR rewards blur that keeps large structures bright. An end-to-end design driven by PSNR alone will therefore drift towards lower NA unless the NA is a hard constraint and resolution is measured separately with two-point targets. This is why the final comparisons fix NA at 0.2 and report resolution next to PSNR.
+
+\subsection{What a gain of 0.2\dB means}
+The final E2E-v2 advantage over the cubic phase is small, and part of the cubic-start advantage comes from a difference in mask sampling between the training start (192 pixels) and the evaluation baseline (512 pixels). The flat-start run avoids that problem and reaches the same level, which is the cleaner evidence. In plain terms: a well-built end-to-end design matches the best classical EDOF phase and slightly improves on it for vessel-like objects, and it beats the published mask by about 0.9\dB in this simulation. Most of the useful outcome is methodological: a verified differentiable simulator, a fair evaluation protocol, and a list of failure modes that would otherwise have produced a much larger and false result.
+
+\section{Limitations and next steps}
+\begin{itemize}
+\item \textbf{Simulation only.} Ideal pupil, no aberrations or beam-quality loss, a design mask instead of the fabricated plate. The paper's own measurements show the fabricated beam differs substantially from the design.
+\item \textbf{Inverse crime.} Coarse-grid gains drop by about 40\,\% when data come from a finer model. The fine-grid study uses the same model for data and reconstruction.
+\item \textbf{Acoustic mismatch.} A one-sample error in $h(t)$ removes every design advantage. In practice $h(t)$ must be calibrated, or the design must be made robust to it.
+\item \textbf{Statistics.} The flat and openPAM starts in R4b have one seed each; some baselines' $\lambda$ fell at the lower edge of the search window, which may slightly understate them against openPAM (not against the cubic phase).
+\item \textbf{Next steps.} Two more seeds for the flat start; a learned solver on the fine grid, where K=10 and K=100 differ by about 2.5\dB; joint amplitude-and-phase design under an explicit NA or resolution constraint; and writing the thesis.
+\end{itemize}
+
+\section{Conclusion}
+The thesis set out to see how much an end-to-end design improves the openPAM mask. Building a simulator that agrees with the lab's code took a full round, and the first headline gain turned out to be an artefact of the optics model. Under physically faithful optics, the learned mask beats the published one by about 1\dB on the coarse grid and 0.9\dB on the fine grid, rediscovers wavefront coding, and in the corrected fine-grid setting exceeds the best cubic phase by 0.2\dB with NA held at 0.2. Along the way the study showed that in this setting most axial information comes from time of flight, so depth of field rather than PSF decorrelation is the quantity to design for. Learned solver parameters add more than any mask, but only at the iteration count they were trained for.
+
+\begin{thebibliography}{12}\small
+\setlength{\itemsep}{1pt}
+\bibitem{feng2025openpam} X. Feng et al., ``High-resolution volumetric imaging with optically encoded photoacoustic microscopy (openPAM),'' \emph{Proc. SPIE} PC13333, PC133330B, 2025.
+\bibitem{openpamrepo} openPAM code repositories, \url{https://github.com/fengxiaohua102/openPAM} and \url{https://github.com/fengxiaohua102/openPAM2024}.
+\bibitem{beck2009} A. Beck and M. Teboulle, ``A fast iterative shrinkage-thresholding algorithm for linear inverse problems,'' \emph{SIAM J. Imaging Sci.}, vol. 2, no. 1, pp. 183--202, 2009.
+\bibitem{zhang2022dpir} K. Zhang, Y. Li, W. Zuo, L. Zhang, L. Van Gool and R. Timofte, ``Plug-and-play image restoration with deep denoiser prior,'' \emph{IEEE Trans. Pattern Anal. Mach. Intell.}, vol. 44, no. 10, pp. 6360--6376, 2022.
+\bibitem{monga2021} V. Monga, Y. Li and Y. C. Eldar, ``Algorithm unrolling: interpretable, efficient deep learning for signal and image processing,'' \emph{IEEE Signal Process. Mag.}, vol. 38, no. 2, pp. 18--44, 2021.
+\bibitem{dowski1995} E. R. Dowski and W. T. Cathey, ``Extended depth of field through wave-front coding,'' \emph{Appl. Opt.}, vol. 34, no. 11, pp. 1859--1866, 1995.
+\bibitem{sitzmann2018} V. Sitzmann et al., ``End-to-end optimization of optics and image processing for achromatic extended depth of field and super-resolution imaging,'' \emph{ACM Trans. Graph.}, vol. 37, no. 4, art. 114, 2018.
+\bibitem{shechtman2014} Y. Shechtman, S. J. Sahl, A. S. Backer and W. E. Moerner, ``Optimal point spread function design for 3D imaging,'' \emph{Phys. Rev. Lett.}, vol. 113, 133902, 2014.
+\bibitem{kellman2019} M. R. Kellman, E. Bostan, N. A. Repina and L. Waller, ``Physics-based learned design: optimized coded-illumination for quantitative phase imaging,'' \emph{IEEE Trans. Comput. Imaging}, vol. 5, no. 3, pp. 344--353, 2019.
+\bibitem{shimron2022} E. Shimron, J. I. Tamir, K. Wang and M. Lustig, ``Implicit data crimes: machine learning bias arising from misuse of public data,'' \emph{Proc. Natl. Acad. Sci. USA}, vol. 119, no. 13, e2117203119, 2022.
+\bibitem{prasad2013} S. Prasad, ``Rotating point spread function via pupil-phase engineering,'' \emph{Opt. Lett.}, vol. 38, no. 4, pp. 585--587, 2013.
+\bibitem{shaban2019} A. Shaban, C.-A. Cheng, N. Hatch and B. Boots, ``Truncated back-propagation for bilevel optimization,'' in \emph{Proc. AISTATS}, 2019.
+\end{thebibliography}
+
+\appendix
+\section{Role and evidence status}
+\textbf{Topic and supervision.} The topic was proposed by Prof. Xiao-Hua Feng, who also co-developed openPAM; the agreed scope is simulation only. The openPAM code, the released PSF stacks and the pretrained DRUNet/FFDNet weights (KAIR, MIT licence) are external.
+
+\textbf{Evidence status.}
+\begin{itemize}
+\item All numbers in this report come from executed notebooks 00--09 (embedded outputs) and the round analyses written from them; the main figures are those notebook outputs.
+\item The test suite (62 tests) was re-run on a Windows CPU for this report; the result is recorded in Table~\ref{tab:verify} below.
+\item \textbf{Withdrawn numbers, not to be used anywhere:} all round-1 E2E and CRLB gains (+1.44, +1.61, +2.24\dB, the round-1 learned-solver and interaction values, and the round-1 robustness rows for E2E). They were produced by the loophole of Section~\ref{sec:loophole}.
+\item No paper, submission or hardware result exists for this project.
+\end{itemize}
+
+\begin{table}[!ht]
+\centering\small
+\caption{Re-run of the test suite for this report (24 October 2026).}
+\label{tab:verify}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Check & Result \\
+\midrule
+\code{pytest tests} (core, physics checks, rounds 3--4b) & 62 passed in 34\,s (Python 3.12, PyTorch 2.10 CPU), including the equivalence tests \\
+Equivalence with the original operator and PnP solver & included in the core tests (CPU, same network instance) \\
+Asset provenance & PSF stacks and \code{ht.tif} identical (SHA-256) to the files in \code{openPAM-main/ExpData\_DH/ht\_psf.zip} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Notebook map}
+\begin{table}[!ht]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Notebook & Content \\
+\midrule
+00 & setup, weights, unit tests, speed check \\
+01 & R0: calibration, mask recovery, CRLB and design analysis, baselines, depth sweep \\
+02--04 & R1: phase-only training (tracks A/B/C), progressive solver stages, evaluation (results withdrawn) \\
+05 & R2: three PSF engines, EDOF baselines, constrained retraining \\
+06 & R3: stages S3--S5 under physics, solver-only, robustness, inverse crime, D80 \\
+07 & R3 supplement: learned solver for fixed designs, MSE version of S3, GPU equivalence with the original back end \\
+08 & R4: fine grid, PSF width and MTF against depth, bead and pair resolution, E2E-fine \\
+09 & R4b: failure diagnosis, corrected E2E-v2, Fig.~4 reproduction, noise sweep \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\end{document}

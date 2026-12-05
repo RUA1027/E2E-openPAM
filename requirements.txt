@@ -1,0 +1,11 @@
+torch
+numpy
+scipy
+pandas
+matplotlib
+tifffile
+einops
+kornia
+tabulate
+pytest
+jupyterlab

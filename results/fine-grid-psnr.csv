@@ -1,0 +1,9 @@
+design,capillary_psnr_db,mixed_psnr_db
+clear pupil,34.85,35.43
+openPAM,35.18,35.86
+cubic5,35.82,36.52
+"E2E-v2 (cubic start, run 1)",35.99,36.73
+"E2E-v2 (cubic start, run 2)",36.05,36.79
+E2E-v2 (flat start),36.01,36.76
+E2E-v2 (openPAM start),35.63,36.33
+low-NA top-hat (reference),37.6,38.32
